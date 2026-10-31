@@ -1,0 +1,10 @@
+torch
+transformers
+datasets
+accelerate
+scikit-learn
+seqeval
+pandas
+numpy
+streamlit
+matplotlib

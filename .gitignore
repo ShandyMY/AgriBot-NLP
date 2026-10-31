@@ -1,0 +1,15 @@
+# Environment
+.venv/
+venv/
+.env
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Cache
+.cache/
+.ipynb_checkpoints/
+
+# Model besar
+models/
