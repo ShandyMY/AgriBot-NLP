@@ -90,7 +90,7 @@ AgriBot-NLP/
 1. Clone repository:
 
 ```bash
-git clone https://github.com/USERNAME/AgriBot-NLP.git
+git clone https://github.com/ShandyMY/AgriBot-NLP.git
 cd AgriBot-NLP
 ```
 
@@ -142,3 +142,4 @@ python ingest.py
 ## Status Proyek
 
 AgriBot merupakan prototype akademik untuk penerapan NLP, Retrieval-Augmented Generation, dan Generative AI dalam bidang pertanian.
+
