@@ -1,296 +1,384 @@
 
 import streamlit as st
-import torch
-import json
-
-from transformers import (
-    AutoTokenizer,
-    AutoModelForSequenceClassification,
-    AutoModelForTokenClassification
-)
-
-from src.knowledge_base import diagnose
-from src.generative_response import generate_agri_response
+from src.fikih_generator import ask_agriculture
 
 
 # ==========================================
-# KONFIGURASI
+# KONFIGURASI HALAMAN
 # ==========================================
-
-INTENT_PATH = "models/intent_model"
-NER_PATH = "models/ner_model"
 
 st.set_page_config(
-    page_title="AgriBot",
+    page_title="AgriBot - Asisten AI Pertanian",
     page_icon="🌱",
-    layout="centered"
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
 
 # ==========================================
-# LOAD MODEL INTENT
+# CUSTOM CSS
 # ==========================================
 
-@st.cache_resource
-def load_intent_model():
-    tokenizer = AutoTokenizer.from_pretrained(INTENT_PATH)
+st.markdown("""
+<style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
-    model = AutoModelForSequenceClassification.from_pretrained(
-        INTENT_PATH
-    )
+    html, body, [class*="css"] {
+        font-family: 'Inter', sans-serif;
+    }
 
-    with open(
-        f"{INTENT_PATH}/labels.json",
-        encoding="utf-8"
-    ) as f:
-        labels = json.load(f)
+    .stApp {
+        background-color: #F7F9F7;
+    }
 
-    model.eval()
+    [data-testid="stHeader"] {
+        background: transparent;
+    }
 
-    return tokenizer, model, labels
+    [data-testid="stSidebar"] {
+        background: #123F2D;
+    }
 
+    [data-testid="stSidebar"] * {
+        color: #FFFFFF;
+    }
 
-# ==========================================
-# LOAD MODEL NER
-# ==========================================
+    .brand-title {
+        font-size: 27px;
+        font-weight: 800;
+        color: #FFFFFF;
+        margin-bottom: 0;
+    }
 
-@st.cache_resource
-def load_ner_model():
-    tokenizer = AutoTokenizer.from_pretrained(
-        NER_PATH,
-        use_fast=True
-    )
+    .brand-subtitle {
+        color: #C5D9CC;
+        font-size: 12px;
+        margin-top: 3px;
+    }
 
-    model = AutoModelForTokenClassification.from_pretrained(
-        NER_PATH
-    )
+    .sidebar-label {
+        color: #A9C8B5;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 1.5px;
+        margin-top: 30px;
+        margin-bottom: 10px;
+    }
 
-    model.eval()
+    .section-title {
+        font-size: 19px;
+        font-weight: 700;
+        color: #194D36;
+        margin-top: 25px;
+        margin-bottom: 12px;
+    }
 
-    return tokenizer, model
+    .info-card {
+        background: white;
+        border: 1px solid #E5EBE6;
+        border-radius: 14px;
+        padding: 20px;
+        min-height: 115px;
+    }
 
+    .info-card h4 {
+        color: #194D36;
+        font-size: 15px;
+        margin-bottom: 8px;
+    }
 
-# ==========================================
-# EKSTRAKSI ENTITAS NER
-# ==========================================
+    .info-card p {
+        color: #718078;
+        font-size: 12px;
+        margin-bottom: 0;
+    }
 
-def extract_entities(sentence, tokenizer, model):
+    .disclaimer {
+        background: #FFF8E8;
+        border-left: 4px solid #D6A23B;
+        border-radius: 8px;
+        padding: 15px;
+        color: #725923;
+        font-size: 13px;
+        line-height: 1.6;
+        margin-top: 25px;
+    }
 
-    words = sentence.split()
+    .stButton > button {
+        border-radius: 10px;
+        border: 1px solid #DCE8DE;
+        background: white;
+        color: #24583B;
+        font-weight: 600;
+        min-height: 45px;
+    }
 
-    encoding = tokenizer(
-        words,
-        is_split_into_words=True,
-        return_tensors="pt",
-        truncation=True,
-        max_length=128
-    )
+    .stButton > button:hover {
+        border-color: #287A50;
+        color: #176B45;
+        background: #F0F7F1;
+    }
 
-    with torch.no_grad():
-        outputs = model(**encoding)
+    [data-testid="stChatMessage"] {
+        border-radius: 14px;
+        border: 1px solid #E8EDE8;
+        background: white;
+        padding: 15px;
+        margin-bottom: 12px;
+    }
 
-    predictions = torch.argmax(
-        outputs.logits,
-        dim=-1
-    )[0].tolist()
+    [data-testid="stChatInput"] {
+        border-color: #C9DCCF;
+    }
 
-    word_ids = encoding.word_ids(batch_index=0)
-    id2label = model.config.id2label
-
-    token_results = []
-    entities = []
-
-    previous_word_id = None
-
-    # Mengambil prediksi untuk setiap kata
-    for token_index, word_id in enumerate(word_ids):
-
-        if word_id is None:
-            continue
-
-        # Mengabaikan subword lanjutan
-        if word_id == previous_word_id:
-            continue
-
-        predicted_id = predictions[token_index]
-
-        label = id2label.get(
-            predicted_id,
-            id2label.get(str(predicted_id), "O")
-        )
-
-        token_results.append({
-            "word": words[word_id],
-            "label": label
-        })
-
-        previous_word_id = word_id
-
-    # Menggabungkan BIO tags
-    current_entity = None
-
-    for item in token_results:
-
-        word = item["word"]
-        label = item["label"]
-
-        if label == "O":
-
-            if current_entity is not None:
-                entities.append(current_entity)
-                current_entity = None
-
-            continue
-
-        if label.startswith("B-"):
-
-            if current_entity is not None:
-                entities.append(current_entity)
-
-            current_entity = {
-                "type": label[2:],
-                "text": word
-            }
-
-        elif label.startswith("I-"):
-
-            entity_type = label[2:]
-
-            if (
-                current_entity is not None
-                and current_entity["type"] == entity_type
-            ):
-                current_entity["text"] += " " + word
-
-            else:
-                current_entity = {
-                    "type": entity_type,
-                    "text": word
-                }
-
-    if current_entity is not None:
-        entities.append(current_entity)
-
-    return token_results, entities
+    .footer {
+        text-align: center;
+        color: #8A978E;
+        font-size: 12px;
+        padding: 25px 0 10px 0;
+    }
+</style>
+""", unsafe_allow_html=True)
 
 
 # ==========================================
-# KLASIFIKASI INTENT
-# ==========================================
-
-def predict_intent(prompt, tokenizer, model, labels):
-
-    inputs = tokenizer(
-        prompt,
-        return_tensors="pt",
-        truncation=True,
-        max_length=64
-    )
-
-    with torch.no_grad():
-        outputs = model(**inputs)
-
-    probabilities = torch.softmax(
-        outputs.logits,
-        dim=-1
-    )
-
-    confidence, prediction = probabilities.max(dim=-1)
-
-    intent = labels[prediction.item()]
-    confidence_value = confidence.item()
-
-    return intent, confidence_value
-
-
-# ==========================================
-# HEADER APLIKASI
-# ==========================================
-
-st.title("🌱 AgriBot")
-
-st.subheader(
-    "AI Assistant Analisis Gejala Tanaman"
-)
-
-st.write(
-    "Ceritakan kondisi tanaman Anda untuk mendapatkan "
-    "analisis awal dan rekomendasi nutrisi."
-)
-
-st.caption(
-    "Didukung oleh IndoBERT dan Generative AI Gemini."
-)
-
-
-# ==========================================
-# MEMUAT MODEL
-# ==========================================
-
-intent_ready = False
-ner_ready = False
-
-try:
-    intent_tokenizer, intent_model, intent_labels = (
-        load_intent_model()
-    )
-    intent_ready = True
-
-except Exception as e:
-    st.error(
-        f"Model Intent Classification gagal dimuat: {e}"
-    )
-
-
-try:
-    ner_tokenizer, ner_model = load_ner_model()
-    ner_ready = True
-
-except Exception as e:
-    st.warning(
-        f"Model NER belum tersedia: {e}"
-    )
-
-
-if intent_ready and ner_ready:
-    st.success(
-        "Model IndoBERT Intent Classification dan NER siap digunakan."
-    )
-
-elif intent_ready:
-    st.warning(
-        "Intent Classification siap, tetapi model NER belum tersedia."
-    )
-
-
-# ==========================================
-# RIWAYAT DAN KONTEKS DIAGNOSIS
+# SESSION STATE
 # ==========================================
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-if "diagnosis_context" not in st.session_state:
-    st.session_state.diagnosis_context = []
-
 
 # ==========================================
-# TOMBOL RESET PERCAKAPAN
+# SIDEBAR
 # ==========================================
 
-if st.session_state.messages:
+with st.sidebar:
 
-    if st.button("🗑️ Mulai Percakapan Baru"):
+    st.markdown("""
+    <div style="padding: 15px 0 25px 0;">
+        <div style="font-size: 38px;">🌱</div>
+        <div class="brand-title">AgriBot</div>
+        <div class="brand-subtitle">
+            Asisten AI untuk Analisis Pertanian
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
 
+    st.markdown(
+        '<div class="sidebar-label">TENTANG APLIKASI</div>',
+        unsafe_allow_html=True
+    )
+
+    st.write(
+        "AgriBot membantu pengguna memahami gejala tanaman, "
+        "gangguan pertanian, unsur hara, dan kebutuhan nutrisi "
+        "berdasarkan referensi dokumen pertanian."
+    )
+
+    st.markdown(
+        '<div class="sidebar-label">TEKNOLOGI</div>',
+        unsafe_allow_html=True
+    )
+
+    st.markdown("""
+    - 🐍 Python
+    - 💬 Streamlit
+    - ✨ Google Gemini
+    - 🔎 Retrieval-Augmented Generation
+    - 🗂️ ChromaDB
+    - 🧠 Sentence Transformers
+    """)
+
+    st.markdown(
+        '<div class="sidebar-label">PANDUAN</div>',
+        unsafe_allow_html=True
+    )
+
+    st.markdown("""
+    1. Tuliskan pertanyaan seputar pertanian.
+    2. Sistem mencari referensi yang relevan.
+    3. AI menyusun jawaban berdasarkan referensi.
+    4. Periksa sumber dan halaman dokumen.
+    """)
+
+    st.divider()
+
+    if st.button("🗑️ Hapus Percakapan", use_container_width=True):
         st.session_state.messages = []
-        st.session_state.diagnosis_context = []
-
         st.rerun()
 
+    st.markdown("""
+    <div style="
+        color:#B9D1C1;
+        font-size:11px;
+        margin-top:25px;
+        text-align:center;">
+        AgriBot · Prototype Akademik<br>
+        Conversational AI Agent Berbasis NLP
+    </div>
+    """, unsafe_allow_html=True)
+
 
 # ==========================================
-# TAMPILKAN RIWAYAT CHAT
+# HEADER / HERO
 # ==========================================
+
+st.markdown("""
+<div style="
+    background: linear-gradient(120deg, #174D36, #287A50);
+    padding: 38px;
+    border-radius: 20px;
+    color: white;
+">
+    <div style="
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 1px;
+        color: #D0E8D8;
+    ">
+        AGRICULTURE INTELLIGENCE
+    </div>
+    <h1 style="
+        color: white;
+        font-size: 32px;
+        font-weight: 800;
+        margin-top: 12px;
+        margin-bottom: 10px;
+    ">
+        AgriBot 🌱
+    </h1>
+    <p style="
+        color: #E0EEE4;
+        font-size: 15px;
+        line-height: 1.7;
+        margin-bottom: 0;
+    ">
+        Asisten AI untuk membantu memahami gejala tanaman,
+        unsur hara, dan informasi nutrisi pertanian.
+    </p>
+</div>
+""", unsafe_allow_html=True)
+
+st.markdown(
+    "<h2 style='color:#194D36; margin-top:20px;'>"
+    "Halo, Selamat Datang di AgriBot! 👋"
+    "</h2>",
+    unsafe_allow_html=True
+)
+
+st.write(
+    "Ajukan pertanyaan seputar kondisi tanaman dan pertanian. "
+    "AgriBot akan mencari informasi dari dokumen pengetahuan "
+    "pertanian dan menyusun jawaban menggunakan AI."
+)
+
+
+# ==========================================
+# INFORMATION CARDS
+# ==========================================
+
+col1, col2, col3 = st.columns(3)
+
+with col1:
+    st.markdown("""
+    <div class="info-card">
+        <h4>🔎 Analisis Informasi</h4>
+        <p>Sistem mencari informasi yang relevan
+        dari dokumen pengetahuan pertanian.</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+with col2:
+    st.markdown("""
+    <div class="info-card">
+        <h4>🤖 Generative AI</h4>
+        <p>Google Gemini membantu menyusun
+        jawaban berdasarkan konteks referensi.</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+with col3:
+    st.markdown("""
+    <div class="info-card">
+        <h4>📚 Referensi Terlacak</h4>
+        <p>Jawaban dilengkapi informasi sumber
+        dokumen dan halaman PDF.</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+# ==========================================
+# FUNGSI MENJAWAB PERTANYAAN
+# ==========================================
+
+def process_question(question):
+
+    st.session_state.messages.append({
+        "role": "user",
+        "content": question
+    })
+
+    try:
+        with st.spinner(
+            "Sedang mencari referensi dan menyusun jawaban..."
+        ):
+            result = ask_agriculture(question)
+
+        st.session_state.messages.append({
+            "role": "assistant",
+            "content": result["answer"],
+            "references": result["references"]
+        })
+
+    except Exception as error:
+        st.session_state.messages.append({
+            "role": "assistant",
+            "content": (
+                "Maaf, terjadi kesalahan ketika memproses "
+                "pertanyaan. Silakan coba kembali."
+            ),
+            "references": [],
+            "error": str(error)
+        })
+
+
+# ==========================================
+# CONTOH PERTANYAAN
+# ==========================================
+
+st.markdown(
+    '<div class="section-title">💡 Coba Ajukan Pertanyaan</div>',
+    unsafe_allow_html=True
+)
+
+example_questions = [
+    "Mengapa daun tanaman kedelai menguning?",
+    "Apa gejala tanaman yang kekurangan nitrogen?",
+    "Bagaimana mengetahui kebutuhan pupuk berdasarkan analisis tanah?"
+]
+
+example_cols = st.columns(3)
+
+for index, example in enumerate(example_questions):
+    with example_cols[index]:
+        if st.button(
+            example,
+            key=f"example_{index}",
+            use_container_width=True
+        ):
+            process_question(example)
+            st.rerun()
+
+
+# ==========================================
+# RIWAYAT PERCAKAPAN
+# ==========================================
+
+st.markdown(
+    '<div class="section-title">💬 Percakapan AgriBot</div>',
+    unsafe_allow_html=True
+)
 
 for message in st.session_state.messages:
 
@@ -298,180 +386,77 @@ for message in st.session_state.messages:
 
         st.markdown(message["content"])
 
-        if (
-            message["role"] == "assistant"
-            and message.get("ner_details")
-        ):
+        if message["role"] == "assistant":
 
-            with st.expander("Hasil ekstraksi entitas (NER)"):
+            if message.get("error"):
+                with st.expander("Detail kesalahan"):
+                    st.code(message["error"])
 
-                for item in message["ner_details"]:
-                    st.write(
-                        f"**{item['type']}**: {item['text']}"
-                    )
+            references = message.get("references", [])
 
-
-# ==========================================
-# INPUT PENGGUNA
-# ==========================================
-
-prompt = st.chat_input(
-    "Ceritakan gejala tanaman..."
-)
-
-
-if prompt:
-
-    st.session_state.messages.append({
-        "role": "user",
-        "content": prompt
-    })
-
-    with st.chat_message("user"):
-        st.write(prompt)
-
-    with st.chat_message("assistant"):
-
-        answer_placeholder = st.empty()
-
-        ner_details = []
-        diagnosis_result = None
-
-        intent = "tidak_diketahui"
-        confidence_value = 0.0
-
-        if not intent_ready:
-
-            answer = (
-                "Model Intent Classification belum siap digunakan."
-            )
-
-            answer_placeholder.error(answer)
-
-        else:
-
-            # ==================================
-            # INTENT CLASSIFICATION INDO-BERT
-            # ==================================
-
-            intent, confidence_value = predict_intent(
-                prompt,
-                intent_tokenizer,
-                intent_model,
-                intent_labels
-            )
-
-            # ==================================
-            # KELOLA KONTEKS PERCAKAPAN
-            # ==================================
-
-            if (
-                intent == "diagnosa_gejala"
-                and confidence_value >= 0.60
-            ):
-
-                # Simpan pesan diagnosis terbaru
-                st.session_state.diagnosis_context.append(prompt)
-
-                # Batasi konteks agar tidak terlalu panjang
-                st.session_state.diagnosis_context = (
-                    st.session_state.diagnosis_context[-6:]
-                )
-
-                # Gabungkan seluruh informasi diagnosis
-                combined_context = " ".join(
-                    st.session_state.diagnosis_context
-                )
-
-                # ==================================
-                # NER PADA KONTEKS GABUNGAN
-                # ==================================
-
-                if ner_ready:
-
-                    token_results, ner_details = extract_entities(
-                        combined_context,
-                        ner_tokenizer,
-                        ner_model
-                    )
-
-                # ==================================
-                # KNOWLEDGE BASE
-                # ==================================
-
-                diagnosis_result = diagnose(
-                    combined_context,
-                    ner_details
-                )
-
-                # Simpan konteks agar dapat diteruskan ke Gemini
-                diagnosis_result["observed_context"] = (
-                    combined_context
-                )
-
-            else:
-
-                # Pertanyaan non-diagnosis memulai konteks baru
-                st.session_state.diagnosis_context = []
-
-            # ==================================
-            # GENERATIVE AI GEMINI
-            # ==================================
-
-            with st.spinner(
-                "AgriBot sedang menyusun jawaban..."
-            ):
-
-                answer = generate_agri_response(
-                    user_message=prompt,
-                    intent=intent,
-                    confidence=confidence_value,
-                    diagnosis=diagnosis_result,
-                    entities=ner_details
-                )
-
-            # ==================================
-            # TAMPILKAN JAWABAN
-            # ==================================
-
-            answer_placeholder.markdown(answer)
-
-            st.caption(
-                f"Intent: {intent} | "
-                f"Confidence IndoBERT: {confidence_value:.2%}"
-            )
-
-            if ner_details:
-
+            if references:
                 with st.expander(
-                    "Hasil ekstraksi entitas (NER)"
+                    f"📚 Lihat {len(references)} sumber referensi",
+                    expanded=True
                 ):
 
-                    st.write(
-                        "Informasi yang dikenali dari konteks percakapan:"
-                    )
+                    for index, ref in enumerate(references, 1):
 
-                    for item in ner_details:
-                        st.write(
-                            f"**{item['type']}**: {item['text']}"
+                        st.markdown(
+                            f"""
+                            **Referensi {index}**
+
+                            - **Judul:** {ref.get('title', 'Tidak tersedia')}
+                            - **Dokumen:** {ref.get('source', 'Tidak tersedia')}
+                            - **Halaman PDF:** {ref.get('page', '-')}
+                            - **Kategori:** {ref.get('category', 'Tidak tersedia')}
+                            """
                         )
 
-            elif (
-                intent == "diagnosa_gejala"
-                and not ner_ready
-            ):
+                        if ref.get("evidence"):
+                            st.info(ref["evidence"])
 
-                st.warning(
-                    "Model NER belum tersedia. "
-                    "Ekstraksi entitas tidak dapat dilakukan."
-                )
+                        if index < len(references):
+                            st.divider()
 
-        # ==================================
-        # SIMPAN RIWAYAT CHAT
-        # ==================================
 
-        st.session_state.messages.append({
-            "role": "assistant",
-            "content": answer,
-            "ner_details": ner_details
-        })
+# ==========================================
+# INPUT PERTANYAAN
+# ==========================================
+
+question = st.chat_input(
+    "Tuliskan pertanyaan seputar tanaman atau pertanian..."
+)
+
+if question:
+    process_question(question)
+    st.rerun()
+
+
+# ==========================================
+# DISCLAIMER
+# ==========================================
+
+st.markdown("""
+<div class="disclaimer">
+    <b>⚠️ Catatan Penting</b><br>
+    AgriBot merupakan alat bantu untuk memperoleh informasi
+    pertanian berdasarkan dokumen referensi yang tersedia.
+    Hasil analisis AI bukan diagnosis pasti. Kondisi tanaman
+    dan rekomendasi pemupukan tetap perlu disesuaikan dengan
+    pengamatan lapangan serta kondisi tanah dan tanaman.
+</div>
+""", unsafe_allow_html=True)
+
+
+# ==========================================
+# FOOTER
+# ==========================================
+
+st.markdown("""
+<div class="footer">
+    © 2026 AgriBot · Prototype Akademik<br>
+    Conversational AI Agent Berbasis NLP untuk Analisis
+    Gejala Tanaman dan Rekomendasi Nutrisi Pertanian
+</div>
+""", unsafe_allow_html=True)

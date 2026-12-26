@@ -1,4 +1,4 @@
-# Environment
+﻿# Environment
 .venv/
 venv/
 .env
@@ -13,3 +13,32 @@ __pycache__/
 
 # Model besar
 models/
+
+# Database lama
+vector_db/
+
+# Dataset eksperimen lama
+dataset/
+
+# File backup dan eksperimen
+src/*_backup.py
+ingest_v1_backup.py
+diagnose_*.py
+test_retrieval.py
+
+# Streamlit secrets
+.streamlit/secrets.toml
+
+# File sementara ChromaDB
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Dokumen sumber dan database - menunggu konfirmasi izin distribusi
+data/fikih/*.pdf
+vector_db_expanded/
+
+# Database proyek FikihAI
+vector_db_264/
+
+# Dokumen PDF sumber pertanian
+data/pertanian/*.pdf
